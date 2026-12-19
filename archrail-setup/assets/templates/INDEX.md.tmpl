@@ -1,0 +1,29 @@
+# {{MODULE_NAME}} 模块施工卡（INDEX）
+
+> **体量分档**：非测试生产文件 `{{FILE_COUNT}}` 个 · 行数上限 **≤ {{LINE_LIMIT}} 行** · 四段标准结构
+
+---
+
+## 1. 模块定位、依赖方向与架构禁令
+- **定位**：{{MODULE_PURPOSE}}
+- **所有权边界**：拥有的数据表 / 状态机 / 外部契约：`{{OWNED_RESOURCES}}`
+- **允许依赖**：`{{ALLOWED_DEPS}}`
+- **架构禁令**：{{FORBIDDEN_RULES}}
+
+---
+
+## 2. 全量生产源码文件职责清单（{{FILE_COUNT}} 个文件）
+- `{{FILE_1}}`：{{FILE_1_DESC}}（关键不变量：{{FILE_1_INVARIANT}}）
+
+---
+
+## 3. 导出类型、函数与方法签名
+| 符号 / 签名 | 语义作用与并发/事务约定 |
+|---|---|
+| `{{SYMBOL_1}}` | {{SYMBOL_1_DESC}} |
+
+---
+
+## 4. 跨模块协约与防回归要点
+- **并发与锁序**：{{CONCURRENCY_NOTES}}
+- **边界与兼容**：{{COMPAT_AND_GOTCHAS}}

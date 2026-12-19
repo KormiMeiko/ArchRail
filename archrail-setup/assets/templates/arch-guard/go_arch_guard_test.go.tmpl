@@ -1,0 +1,156 @@
+package arch_test
+
+import (
+	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// archBaseline 记录已有项目接入时冻结的存量豁免清单（只允许缩减，严禁新增）。
+type archBaseline struct {
+	ExemptNamingFiles   []string `json:"exemptNamingFiles"`
+	PendingIndexModules []string `json:"pendingIndexModules"`
+}
+
+var forbiddenFileNameRe = regexp.MustCompile(`(?i)(^|[/_-])(phase[0-9]+|slice[0-9]+|step[0-9]+|m[0-9]+_[0-9]+|tmp|temp|misc|backup|copy|old|new)([._-]|$)`)
+
+func loadBaseline(t *testing.T, path string) archBaseline {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return archBaseline{}
+	}
+	if err != nil {
+		t.Fatalf("读取基线豁免文件失败: %v", err)
+	}
+	var b archBaseline
+	if err := json.Unmarshal(raw, &b); err != nil {
+		t.Fatalf("解析基线豁免文件失败: %v", err)
+	}
+	return b
+}
+
+func tieredIndexLineLimit(prodFiles int) int {
+	switch {
+	case prodFiles <= 6:
+		return 160
+	case prodFiles <= 14:
+		return 240
+	case prodFiles <= 24:
+		return 320
+	default:
+		return 420
+	}
+}
+
+// TestArchLiveDocsAndNamingGuard 校验四档活图纸行数、文件双向对齐、导出符号覆盖与正式命名规范。
+func TestArchLiveDocsAndNamingGuard(t *testing.T) {
+	// TODO(setup): 替换为项目真实源码根与受守卫模块目录列表
+	repoRoot := ".."
+	baseline := loadBaseline(t, filepath.Join(".", "arch_baseline.json"))
+	exemptNames := toSet(baseline.ExemptNamingFiles)
+	pendingMods := toSet(baseline.PendingIndexModules)
+
+	// 1. 校验一级总蓝图行数（<= 320 行）
+	archMap := filepath.Join(repoRoot, "ARCHITECTURE_MAP.md")
+	if raw, err := os.ReadFile(archMap); err == nil {
+		lines := countLines(string(raw))
+		if lines > 320 {
+			t.Errorf("ARCHITECTURE_MAP.md 超出硬限 320 行：当前 %d 行", lines)
+		}
+	}
+
+	// 2. 扫描受守卫模块目录（根据项目结构补充 guardedModuleDirs）
+	guardedModuleDirs := []string{
+		// 示例："internal/core/config", "internal/domain/order"
+	}
+
+	for _, relDir := range guardedModuleDirs {
+		if pendingMods[relDir] {
+			continue
+		}
+		absDir := filepath.Join(repoRoot, relDir)
+		entries, err := os.ReadDir(absDir)
+		if err != nil {
+			t.Errorf("读取受守卫模块目录 %s 失败: %v", relDir, err)
+			continue
+		}
+		var prodFiles []string
+		fset := token.NewFileSet()
+		var exportedSymbols []string
+
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+				continue
+			}
+			relFile := filepath.ToSlash(filepath.Join(relDir, e.Name()))
+			if forbiddenFileNameRe.MatchString(e.Name()) && !exemptNames[relFile] {
+				t.Errorf("生产源码文件名违反正式命名规范（禁止阶段号/临时词）: %s", relFile)
+			}
+			prodFiles = append(prodFiles, e.Name())
+
+			f, perr := parser.ParseFile(fset, filepath.Join(absDir, e.Name()), nil, 0)
+			if perr != nil {
+				t.Errorf("解析 Go 源码 %s 失败: %v", relFile, perr)
+				continue
+			}
+			for _, decl := range f.Decls {
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					if d.Name.IsExported() {
+						exportedSymbols = append(exportedSymbols, d.Name.Name)
+					}
+				case *ast.GenDecl:
+					for _, spec := range d.Specs {
+						if ts, ok := spec.(*ast.TypeSpec); ok && ts.Name.IsExported() {
+							exportedSymbols = append(exportedSymbols, ts.Name.Name)
+						}
+					}
+				}
+			}
+		}
+
+		indexPath := filepath.Join(absDir, "INDEX.md")
+		rawIdx, err := os.ReadFile(indexPath)
+		if err != nil {
+			t.Errorf("受守卫模块 %s 缺少施工卡 INDEX.md: %v", relDir, err)
+			continue
+		}
+		content := string(rawIdx)
+		limit := tieredIndexLineLimit(len(prodFiles))
+		if lines := countLines(content); lines > limit {
+			t.Errorf("%s/INDEX.md 超出四档上限（%d 个生产文件上限 %d 行，当前 %d 行）", relDir, len(prodFiles), limit, lines)
+		}
+		for _, pf := range prodFiles {
+			if !strings.Contains(content, "`"+pf+"`") {
+				t.Errorf("%s/INDEX.md 漏登记生产文件 `%s`", relDir, pf)
+			}
+		}
+		for _, sym := range exportedSymbols {
+			if !strings.Contains(content, sym) {
+				t.Errorf("%s/INDEX.md 漏登记导出符号 %q", relDir, sym)
+			}
+		}
+	}
+}
+
+func countLines(s string) int {
+	if s == "" {
+		return 0
+	}
+	return len(strings.Split(strings.TrimRight(s, "\n"), "\n"))
+}
+
+func toSet(items []string) map[string]bool {
+	m := make(map[string]bool, len(items))
+	for _, it := range items {
+		m[filepath.ToSlash(strings.TrimSpace(it))] = true
+	}
+	return m
+}
